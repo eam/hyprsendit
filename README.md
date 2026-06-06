@@ -17,6 +17,9 @@ A tool to let me click on a window and send it to another hyprland desktop (or m
 On run, the screen dims and the window under the cursor is highlighted; left-click
 sends it, right-click / Esc cancels. `--address` bypasses the picker for scripting.
 
+## screenshot
+
+![hyprsendit](screenshot.png)
 
 ---
 
