@@ -4,8 +4,9 @@
  * picker -> resolve the click to a window address -> dispatch the move. The
  * picker can be bypassed with --address for scripting, and --list / --print are
  * provided for testing without committing a move. */
-#define _POSIX_C_SOURCE 200809L
+#define _GNU_SOURCE /* getopt_long */
 
+#include <getopt.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -54,40 +55,40 @@ int main(int argc, char **argv) {
     const char *addr_str = NULL;
     int follow = 0, do_list = 0, do_print = 0;
 
-    for (int i = 1; i < argc; i++) {
-        const char *a = argv[i];
-        if (!strcmp(a, "-h") || !strcmp(a, "--help")) {
-            usage(stdout, prog);
-            return 0;
-        } else if (!strcmp(a, "-f") || !strcmp(a, "--follow")) {
-            follow = 1;
-        } else if (!strcmp(a, "-l") || !strcmp(a, "--list")) {
-            do_list = 1;
-        } else if (!strcmp(a, "-p") || !strcmp(a, "--print")) {
-            do_print = 1;
-        } else if (!strcmp(a, "-w") || !strcmp(a, "--workspace")) {
-            if (++i >= argc) {
-                fprintf(stderr, "%s: %s needs an argument\n", prog, a);
-                return 2;
-            }
-            workspace = argv[i];
-        } else if (!strcmp(a, "-a") || !strcmp(a, "--address")) {
-            if (++i >= argc) {
-                fprintf(stderr, "%s: %s needs an argument\n", prog, a);
-                return 2;
-            }
-            addr_str = argv[i];
-        } else if (a[0] == '-' && a[1] != '\0') {
-            fprintf(stderr, "%s: unknown option %s\n", prog, a);
-            usage(stderr, prog);
-            return 2;
-        } else {
-            if (workspace) {
-                fprintf(stderr, "%s: unexpected argument %s\n", prog, a);
-                return 2;
-            }
-            workspace = a;
+    static const struct option longopts[] = {
+        {"workspace", required_argument, 0, 'w'},
+        {"address", required_argument, 0, 'a'},
+        {"follow", no_argument, 0, 'f'},
+        {"list", no_argument, 0, 'l'},
+        {"print", no_argument, 0, 'p'},
+        {"help", no_argument, 0, 'h'},
+        {0, 0, 0, 0},
+    };
+    int c;
+    while ((c = getopt_long(argc, argv, "w:a:flph", longopts, NULL)) != -1) {
+        switch (c) {
+        case 'w': workspace = optarg; break;
+        case 'a': addr_str = optarg; break;
+        case 'f': follow = 1; break;
+        case 'l': do_list = 1; break;
+        case 'p': do_print = 1; break;
+        case 'h': usage(stdout, prog); return 0;
+        case '?': /* getopt_long already printed the error */ return 2;
+        default: return 2;
         }
+    }
+
+    /* A lone positional argument is the workspace, unless -w already set one. */
+    if (optind < argc) {
+        if (workspace) {
+            fprintf(stderr, "%s: unexpected argument '%s'\n", prog, argv[optind]);
+            return 2;
+        }
+        workspace = argv[optind++];
+    }
+    if (optind < argc) {
+        fprintf(stderr, "%s: unexpected argument '%s'\n", prog, argv[optind]);
+        return 2;
     }
 
     Hyprland h;
