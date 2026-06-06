@@ -51,8 +51,7 @@ Three small interfaces keep the Hyprland-specific parts contained
 
 | File | Responsibility |
 | --- | --- |
-| `src/json.{c,h}`   | Tiny dependency-free JSON parser for the IPC responses. |
-| `src/hypr.{c,h}`   | `.socket.sock` client: query clients/monitors, the `Window` model, the move dispatch. |
+| `src/hypr.{c,h}`   | `.socket.sock` client: query clients/monitors (parsed with jansson), the `Window` model, the move dispatch. |
 | `src/picker.{c,h}` | `wlr-layer-shell` overlay, one surface per output; pointer/keyboard; hit-test; highlight render. |
 | `src/main.c`       | CLI parsing and orchestration. |
 
@@ -85,7 +84,7 @@ and fails loudly on a shape mismatch rather than guessing.
     make            # generates protocol bindings via wayland-scanner, then builds ./hyprsendit
     make clean
 
-Requires: a C compiler, `wayland-scanner`, and the `wayland-protocols` +
+Requires: a C compiler, `wayland-scanner`, `jansson`, and the `wayland-protocols` +
 `wlr-protocols` XML packages (for `wlr-layer-shell` and `xdg-output`). Runtime needs
 a compositor implementing `wlr-layer-shell` (Hyprland, sway, …) for the picker, and
 Hyprland for the move.

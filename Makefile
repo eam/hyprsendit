@@ -9,8 +9,8 @@ endif
 
 CC      ?= cc
 CFLAGS  ?= -O2 -Wall -Wextra
-CFLAGS  += -Ibuild $(shell pkg-config --cflags wayland-client)
-LDLIBS  := $(shell pkg-config --libs wayland-client)
+CFLAGS  += -Ibuild $(shell pkg-config --cflags wayland-client jansson)
+LDLIBS  := $(shell pkg-config --libs wayland-client jansson)
 
 PROTO_XML := \
 	$(WLR_PROTOCOLS)/unstable/wlr-layer-shell-unstable-v1.xml \
@@ -22,7 +22,7 @@ PROTO_NAMES := wlr-layer-shell-unstable-v1 xdg-shell xdg-output-unstable-v1
 PROTO_HDR := $(addprefix build/,$(addsuffix -client-protocol.h,$(PROTO_NAMES)))
 PROTO_SRC := $(addprefix build/,$(addsuffix -protocol.c,$(PROTO_NAMES)))
 
-SRC := src/main.c src/hypr.c src/json.c src/picker.c
+SRC := src/main.c src/hypr.c src/picker.c
 OBJ := $(SRC:src/%.c=build/%.o) $(PROTO_SRC:build/%.c=build/%.o)
 
 all: hyprsendit

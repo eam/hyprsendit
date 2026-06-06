@@ -9,9 +9,9 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include "hypr.h"
-#include "json.h"
 
 #include <errno.h>
+#include <jansson.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -121,19 +121,32 @@ static char *hypr_request(Hyprland *h, const char *msg) {
     return buf;
 }
 
-static char *hypr_request_json(Hyprland *h, const char *cmd, jval **out) {
+/* Send a JSON command and parse the reply. Returns a new reference the caller
+ * must json_decref, or NULL on error. */
+static json_t *hypr_request_json(Hyprland *h, const char *cmd) {
     char *raw = hypr_request(h, cmd);
     if (!raw)
         return NULL;
-    const char *jerr = NULL;
-    jval *v = json_parse(raw, &jerr);
-    if (!v) {
-        set_err("parsing `%s`: %s", cmd, jerr ? jerr : "?");
-        free(raw);
+    json_error_t jerr;
+    json_t *root = json_loads(raw, 0, &jerr);
+    free(raw);
+    if (!root) {
+        set_err("parsing `%s`: %s (line %d)", cmd, jerr.text, jerr.line);
         return NULL;
     }
-    *out = v;
-    return raw; /* caller frees raw after done with v */
+    return root;
+}
+
+/* ---- small accessors over borrowed json_t values ---------------------- */
+
+static double num_of(json_t *v, double dflt) {
+    return json_is_number(v) ? json_number_value(v) : dflt;
+}
+static const char *str_of(json_t *v, const char *dflt) {
+    return json_is_string(v) ? json_string_value(v) : dflt;
+}
+static int bool_of(json_t *v, int dflt) {
+    return json_is_boolean(v) ? json_is_true(v) : dflt;
 }
 
 static unsigned long long parse_addr(const char *s) {
@@ -148,38 +161,33 @@ static unsigned long long parse_addr(const char *s) {
  * JSON `visible` flag is unreliable (true even off-screen), so we compute this
  * from each monitor's active + special workspace. */
 static int visible_ws_ids(Hyprland *h, int **out_ids, size_t *out_n) {
-    jval *mons = NULL;
-    char *raw = hypr_request_json(h, "j/monitors", &mons);
-    if (!raw)
+    json_t *mons = hypr_request_json(h, "j/monitors");
+    if (!mons)
         return -1;
-    if (mons->type != J_ARR) {
+    if (!json_is_array(mons)) {
         set_err("j/monitors: expected array");
-        json_free(mons);
-        free(raw);
+        json_decref(mons);
         return -1;
     }
-    size_t cap = mons->u.arr.len * 2 + 1;
+    size_t cap = json_array_size(mons) * 2 + 1;
     int *ids = malloc(cap * sizeof(int));
     size_t n = 0;
     if (!ids) {
         set_err("out of memory");
-        json_free(mons);
-        free(raw);
+        json_decref(mons);
         return -1;
     }
-    for (size_t i = 0; i < mons->u.arr.len; i++) {
-        jval *m = mons->u.arr.items[i];
-        jval *aw = json_get(m, "activeWorkspace");
-        jval *sw = json_get(m, "specialWorkspace");
-        int aid = (int)json_num(json_get(aw, "id"), -1);
-        int sid = (int)json_num(json_get(sw, "id"), 0);
+    size_t i;
+    json_t *m;
+    json_array_foreach(mons, i, m) {
+        int aid = (int)num_of(json_object_get(json_object_get(m, "activeWorkspace"), "id"), -1);
+        int sid = (int)num_of(json_object_get(json_object_get(m, "specialWorkspace"), "id"), 0);
         if (aid != -1)
             ids[n++] = aid;
         if (sid != 0)
             ids[n++] = sid;
     }
-    json_free(mons);
-    free(raw);
+    json_decref(mons);
     *out_ids = ids;
     *out_n = n;
     return 0;
@@ -192,26 +200,26 @@ static int id_in(const int *ids, size_t n, int id) {
     return 0;
 }
 
-static void fill_window(Window *w, const jval *c) {
+static void fill_window(Window *w, json_t *c) {
     memset(w, 0, sizeof(*w));
-    w->address = parse_addr(json_str(json_get(c, "address"), "0"));
-    jval *at = json_get(c, "at");
-    jval *size = json_get(c, "size");
-    if (at && at->type == J_ARR && at->u.arr.len >= 2) {
-        w->x = (int)json_num(at->u.arr.items[0], 0);
-        w->y = (int)json_num(at->u.arr.items[1], 0);
+    w->address = parse_addr(str_of(json_object_get(c, "address"), "0"));
+    json_t *at = json_object_get(c, "at");
+    json_t *size = json_object_get(c, "size");
+    if (json_is_array(at) && json_array_size(at) >= 2) {
+        w->x = (int)num_of(json_array_get(at, 0), 0);
+        w->y = (int)num_of(json_array_get(at, 1), 0);
     }
-    if (size && size->type == J_ARR && size->u.arr.len >= 2) {
-        w->w = (int)json_num(size->u.arr.items[0], 0);
-        w->h = (int)json_num(size->u.arr.items[1], 0);
+    if (json_is_array(size) && json_array_size(size) >= 2) {
+        w->w = (int)num_of(json_array_get(size, 0), 0);
+        w->h = (int)num_of(json_array_get(size, 1), 0);
     }
-    w->workspace_id = (int)json_num(json_get(json_get(c, "workspace"), "id"), 0);
-    w->floating = json_bool(json_get(c, "floating"), 0);
-    w->pinned = json_bool(json_get(c, "pinned"), 0);
-    w->fullscreen = (long long)json_num(json_get(c, "fullscreen"), 0);
-    w->focus_history_id = (int)json_num(json_get(c, "focusHistoryID"), 1 << 20);
-    snprintf(w->klass, sizeof(w->klass), "%s", json_str(json_get(c, "class"), ""));
-    snprintf(w->title, sizeof(w->title), "%s", json_str(json_get(c, "title"), ""));
+    w->workspace_id = (int)num_of(json_object_get(json_object_get(c, "workspace"), "id"), 0);
+    w->floating = bool_of(json_object_get(c, "floating"), 0);
+    w->pinned = bool_of(json_object_get(c, "pinned"), 0);
+    w->fullscreen = (long long)num_of(json_object_get(c, "fullscreen"), 0);
+    w->focus_history_id = (int)num_of(json_object_get(c, "focusHistoryID"), 1 << 20);
+    snprintf(w->klass, sizeof(w->klass), "%s", str_of(json_object_get(c, "class"), ""));
+    snprintf(w->title, sizeof(w->title), "%s", str_of(json_object_get(c, "title"), ""));
 }
 
 int hypr_visible_windows(Hyprland *h, Window **out, size_t *n) {
@@ -220,36 +228,34 @@ int hypr_visible_windows(Hyprland *h, Window **out, size_t *n) {
     if (visible_ws_ids(h, &ids, &nids) != 0)
         return -1;
 
-    jval *clients = NULL;
-    char *raw = hypr_request_json(h, "j/clients", &clients);
-    if (!raw) {
+    json_t *clients = hypr_request_json(h, "j/clients");
+    if (!clients) {
         free(ids);
         return -1;
     }
-    if (clients->type != J_ARR) {
+    if (!json_is_array(clients)) {
         set_err("j/clients: expected array");
-        json_free(clients);
-        free(raw);
+        json_decref(clients);
         free(ids);
         return -1;
     }
 
-    Window *wins = malloc(clients->u.arr.len * sizeof(Window));
-    if (!wins && clients->u.arr.len) {
+    size_t total = json_array_size(clients);
+    Window *wins = malloc((total ? total : 1) * sizeof(Window));
+    if (!wins) {
         set_err("out of memory");
-        json_free(clients);
-        free(raw);
+        json_decref(clients);
         free(ids);
         return -1;
     }
-    size_t count = 0;
-    for (size_t i = 0; i < clients->u.arr.len; i++) {
-        jval *c = clients->u.arr.items[i];
-        if (!json_bool(json_get(c, "mapped"), 0))
+    size_t count = 0, i;
+    json_t *c;
+    json_array_foreach(clients, i, c) {
+        if (!bool_of(json_object_get(c, "mapped"), 0))
             continue;
-        if (json_bool(json_get(c, "hidden"), 0))
+        if (bool_of(json_object_get(c, "hidden"), 0))
             continue;
-        int ws = (int)json_num(json_get(json_get(c, "workspace"), "id"), 0);
+        int ws = (int)num_of(json_object_get(json_object_get(c, "workspace"), "id"), 0);
         if (!id_in(ids, nids, ws))
             continue;
         Window w;
@@ -258,8 +264,7 @@ int hypr_visible_windows(Hyprland *h, Window **out, size_t *n) {
             continue;
         wins[count++] = w;
     }
-    json_free(clients);
-    free(raw);
+    json_decref(clients);
     free(ids);
     *out = wins;
     *n = count;
@@ -268,26 +273,24 @@ int hypr_visible_windows(Hyprland *h, Window **out, size_t *n) {
 
 int hypr_window_by_address(Hyprland *h, unsigned long long addr, Window *out, int *found) {
     *found = 0;
-    jval *clients = NULL;
-    char *raw = hypr_request_json(h, "j/clients", &clients);
-    if (!raw)
+    json_t *clients = hypr_request_json(h, "j/clients");
+    if (!clients)
         return -1;
-    if (clients->type != J_ARR) {
+    if (!json_is_array(clients)) {
         set_err("j/clients: expected array");
-        json_free(clients);
-        free(raw);
+        json_decref(clients);
         return -1;
     }
-    for (size_t i = 0; i < clients->u.arr.len; i++) {
-        jval *c = clients->u.arr.items[i];
-        if (parse_addr(json_str(json_get(c, "address"), "0")) == addr) {
+    size_t i;
+    json_t *c;
+    json_array_foreach(clients, i, c) {
+        if (parse_addr(str_of(json_object_get(c, "address"), "0")) == addr) {
             fill_window(out, c);
             *found = 1;
             break;
         }
     }
-    json_free(clients);
-    free(raw);
+    json_decref(clients);
     return 0;
 }
 
@@ -298,7 +301,6 @@ int hypr_move(Hyprland *h, unsigned long long addr, const char *ws, int follow) 
     char *reply = hypr_request(h, msg);
     if (!reply)
         return -1;
-    /* trim trailing whitespace */
     size_t len = strlen(reply);
     while (len && (reply[len - 1] == '\n' || reply[len - 1] == ' '))
         reply[--len] = '\0';
